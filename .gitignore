@@ -1,0 +1,7 @@
+# Game/test ROMs stay local - never commit them
+roms/*
+!roms/README.md
+*.ch8
+*.nds
+__pycache__/
+*.pyc
