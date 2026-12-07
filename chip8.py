@@ -1,7 +1,8 @@
 """
-CHIP-8 Emulator - Step 3: full instruction set, timers, keypad, sound
-Run:  python chip8.py roms/2-ibm-logo.ch8
+CHIP-8 Emulator - Step 4: controller, fullscreen, in-window ROM picker (Steam Deck ready)
+Run:  python chip8.py [rom] [--fullscreen]
 """
+import json
 import os
 import sys
 
@@ -265,25 +266,78 @@ class Chip8:
             self.sound_timer -= 1
 
 
-# ---------------- Display, input, sound (pygame) ----------------
-SCALE = 10                  # each CHIP-8 pixel = 10x10 screen pixels -> 640x320 window
+# ---------------- Front end: display, input, sound, menu (pygame) ----------------
 ON_COLOR = (255, 255, 255)
 OFF_COLOR = (0, 0, 0)
+ACCENT = (90, 200, 120)
 INSTRUCTIONS_PER_SECOND = 700
 FPS = 60
+WINDOW_SIZE = (1280, 640)        # 20x scale; also fits the Steam Deck's 1280x800 screen
 
-# The original keypad was a 4x4 hex pad. Standard PC mapping:
-#   CHIP-8 pad      Keyboard
-#   1 2 3 C         1 2 3 4
-#   4 5 6 D         Q W E R
-#   7 8 9 E         A S D F
-#   A 0 B F         Z X C V
+# Keyboard -> CHIP-8 keypad, by position:
+#   1 2 3 4   ->   1 2 3 C
+#   Q W E R   ->   4 5 6 D
+#   A S D F   ->   7 8 9 E
+#   Z X C V   ->   A 0 B F
 KEYMAP = {
     pygame.K_1: 0x1, pygame.K_2: 0x2, pygame.K_3: 0x3, pygame.K_4: 0xC,
     pygame.K_q: 0x4, pygame.K_w: 0x5, pygame.K_e: 0x6, pygame.K_r: 0xD,
     pygame.K_a: 0x7, pygame.K_s: 0x8, pygame.K_d: 0x9, pygame.K_f: 0xE,
     pygame.K_z: 0xA, pygame.K_x: 0x0, pygame.K_c: 0xB, pygame.K_v: 0xF,
 }
+
+# Controller buttons -> CHIP-8 keys. Defaults follow the most common CHIP-8 game
+# layout (W/A/S/D = 5/7/8/9 to move, E = 6 for action). Per-game overrides go in
+# controls.json - see the README.
+DEFAULT_PAD = {"up": "5", "down": "8", "left": "7", "right": "9",
+               "a": "6", "b": "4", "x": "1", "y": "2"}
+
+
+def load_controls(here):
+    path = os.path.join(here, "controls.json")
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def pad_map_for(rom, controls):
+    """Controller mapping for this ROM: defaults, then 'default' in controls.json,
+    then an entry matching the ROM's file name (without .ch8)."""
+    mapping = dict(DEFAULT_PAD)
+    mapping.update(controls.get("default", {}))
+    mapping.update(controls.get(os.path.splitext(os.path.basename(rom))[0], {}))
+    return {btn: int(str(k), 16) for btn, k in mapping.items()}
+
+
+# ---------- controller (uses SDL's GameController API: same button names on
+# Xbox, PlayStation and Steam Deck controllers) ----------
+try:
+    from pygame._sdl2 import controller as sdl_controller
+except ImportError:
+    sdl_controller = None
+
+BUTTON_NAMES = {}       # filled in after pygame.init()
+STICK_DEADZONE = 16000
+
+
+def init_controllers():
+    pads = []
+    if sdl_controller is None:
+        return pads
+    sdl_controller.init()
+    for i in range(sdl_controller.get_count()):
+        if sdl_controller.is_controller(i):
+            pads.append(sdl_controller.Controller(i))
+    BUTTON_NAMES.update({
+        pygame.CONTROLLER_BUTTON_DPAD_UP: "up", pygame.CONTROLLER_BUTTON_DPAD_DOWN: "down",
+        pygame.CONTROLLER_BUTTON_DPAD_LEFT: "left", pygame.CONTROLLER_BUTTON_DPAD_RIGHT: "right",
+        pygame.CONTROLLER_BUTTON_A: "a", pygame.CONTROLLER_BUTTON_B: "b",
+        pygame.CONTROLLER_BUTTON_X: "x", pygame.CONTROLLER_BUTTON_Y: "y",
+        pygame.CONTROLLER_BUTTON_START: "start", pygame.CONTROLLER_BUTTON_BACK: "back",
+    })
+    return pads
 
 
 def make_beep():
@@ -299,57 +353,145 @@ def make_beep():
         return None     # no audio device - run silent
 
 
+def set_screen(fullscreen):
+    if fullscreen:
+        return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    return pygame.display.set_mode(WINDOW_SIZE)
+
+
 def render(screen, chip):
-    screen.fill(OFF_COLOR)
+    """Draw the 64x32 display onto a tiny surface, then scale it up to fit
+    the window (keeping the 2:1 shape) and center it."""
+    small = pygame.Surface((64, 32))
+    small.fill(OFF_COLOR)
     for y in range(32):
         row = chip.display[y]
         for x in range(64):
             if row[x]:
-                pygame.draw.rect(screen, ON_COLOR, (x * SCALE, y * SCALE, SCALE, SCALE))
+                small.set_at((x, y), ON_COLOR)
+    sw, sh = screen.get_size()
+    scale = min(sw // 64, sh // 32)
+    big = pygame.transform.scale(small, (64 * scale, 32 * scale))
+    screen.fill(OFF_COLOR)
+    screen.blit(big, ((sw - big.get_width()) // 2, (sh - big.get_height()) // 2))
     pygame.display.flip()
 
 
-def pick_rom(roms_dir):
-    """No ROM given? List what's in the roms folder and ask which one to run."""
-    roms = sorted(f for f in os.listdir(roms_dir) if f.lower().endswith(".ch8")) \
-        if os.path.isdir(roms_dir) else []
-    if not roms:
-        return os.path.join(roms_dir, "2-ibm-logo.ch8")   # triggers the "not found" help below
-    print("\nROMs found:")
-    for i, name in enumerate(roms, start=1):
-        print(f"  {i:2}. {name}")
+# ---------------- ROM picker ----------------
+def list_roms(roms_dir):
+    if not os.path.isdir(roms_dir):
+        return []
+    return sorted(f for f in os.listdir(roms_dir) if f.lower().endswith(".ch8"))
+
+
+def rom_menu(screen, roms, start_index=0):
+    """Pick a ROM with arrows/D-pad + Enter/A. Returns a file name, or None to quit."""
+    clock = pygame.time.Clock()
+    title_font = pygame.font.Font(None, 72)
+    font = pygame.font.Font(None, 44)
+    hint_font = pygame.font.Font(None, 30)
+    sel = start_index
+    stick_ready = True
+
     while True:
-        choice = input("Pick a number (Enter = 1): ").strip() or "1"
-        if choice.isdigit() and 1 <= int(choice) <= len(roms):
-            return os.path.join(roms_dir, roms[int(choice) - 1])
-        print("Not a valid number, try again.")
+        move = 0
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_UP, pygame.K_w):
+                    move = -1
+                elif event.key in (pygame.K_DOWN, pygame.K_s):
+                    move = 1
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE) and roms:
+                    return roms[sel]
+                elif event.key == pygame.K_ESCAPE:
+                    return None
+                elif event.key == pygame.K_F11:
+                    screen = set_screen(not pygame.display.get_surface().get_flags() & pygame.FULLSCREEN)
+            elif event.type == pygame.CONTROLLERBUTTONDOWN:
+                name = BUTTON_NAMES.get(event.button)
+                if name == "up":
+                    move = -1
+                elif name == "down":
+                    move = 1
+                elif name in ("a", "start") and roms:
+                    return roms[sel]
+                elif name == "back":
+                    return None
+            elif event.type == pygame.CONTROLLERAXISMOTION and event.axis == pygame.CONTROLLER_AXIS_LEFTY:
+                if abs(event.value) < STICK_DEADZONE:
+                    stick_ready = True
+                elif stick_ready:
+                    move = 1 if event.value > 0 else -1
+                    stick_ready = False
+            elif event.type == pygame.CONTROLLERDEVICEADDED:
+                init_controllers()
+
+        if roms:
+            sel = (sel + move) % len(roms)
+
+        screen = pygame.display.get_surface()
+        sw, sh = screen.get_size()
+        screen.fill(OFF_COLOR)
+        screen.blit(title_font.render("CHIP-8", True, ACCENT), (60, 40))
+
+        if not roms:
+            screen.blit(font.render("No ROMs found - put .ch8 files in the roms folder.", True, ON_COLOR), (60, 150))
+        else:
+            row_h = 52
+            visible = max(1, (sh - 220) // row_h)
+            top = min(max(0, sel - visible // 2), max(0, len(roms) - visible))
+            for i in range(top, min(len(roms), top + visible)):
+                name = os.path.splitext(roms[i])[0]
+                color = ACCENT if i == sel else ON_COLOR
+                prefix = "> " if i == sel else "   "
+                screen.blit(font.render(prefix + name, True, color), (60, 130 + (i - top) * row_h))
+
+        hint = "Up/Down: choose   Enter/A: play   Esc/Back: quit   F11: fullscreen"
+        screen.blit(hint_font.render(hint, True, (140, 140, 140)), (60, sh - 50))
+        pygame.display.flip()
+        clock.tick(30)
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    rom = sys.argv[1] if len(sys.argv) > 1 else pick_rom(os.path.join(here, "roms"))
-    if not os.path.isfile(rom):
-        print(f"ROM not found: {rom}")
-        print("Put .ch8 files in the 'roms' folder next to chip8.py.")
-        print("Test ROMs: github.com/Timendus/chip8-test-suite (bin folder)")
-        sys.exit(1)
-
+# ---------------- Running a game ----------------
+def play(rom, controls):
+    """Run one ROM. Returns True to go back to the menu, False to quit entirely."""
     chip = Chip8()
     chip.load_rom(rom)
+    pad = pad_map_for(rom, controls)
+    title = f"CHIP-8 - {os.path.basename(rom)}"
+    pygame.display.set_caption(title + "  |  Esc/Back: menu")
 
-    pygame.init()
-    screen = pygame.display.set_mode((64 * SCALE, 32 * SCALE))
-    pygame.display.set_caption(f"CHIP-8 - {os.path.basename(rom)}  |  click here, then press keys")
     clock = pygame.time.Clock()
     beep = make_beep()
     beeping = False
     per_frame = INSTRUCTIONS_PER_SECOND // FPS
 
-    title = f"CHIP-8 - {os.path.basename(rom)}"
     MIN_HOLD_FRAMES = 4          # a quick tap stays "down" at least this long (~1/15 s)
     hold_frames = {}             # key -> frames it has been down
     pending_release = set()      # keys let go too quickly, released once held long enough
+    stick = {"up": False, "down": False, "left": False, "right": False}
 
+    def press(key):
+        chip.key_down(key)
+        hold_frames[key] = 0
+        pending_release.discard(key)
+
+    def release(key):
+        if hold_frames.get(key, MIN_HOLD_FRAMES) < MIN_HOLD_FRAMES:
+            pending_release.add(key)      # quick tap: let the game see it first
+        else:
+            chip.key_up(key)
+            hold_frames.pop(key, None)
+
+    def stick_dir(name, active):
+        if stick[name] != active and name in pad:
+            stick[name] = active
+            (press if active else release)(pad[name])
+
+    render(pygame.display.get_surface(), chip)
+    result = True
     running = True
     while running:
         for key in list(hold_frames):
@@ -361,24 +503,37 @@ def main():
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
-                running = False
+                running, result = False, False
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
                     running = False
+                elif event.key == pygame.K_F11:
+                    set_screen(not pygame.display.get_surface().get_flags() & pygame.FULLSCREEN)
+                    chip.draw_flag = True
                 elif event.key in KEYMAP:
-                    key = KEYMAP[event.key]
-                    chip.key_down(key)
-                    hold_frames[key] = 0
-                    pending_release.discard(key)
-                    pygame.display.set_caption(f"{title}  |  key {key:X} down")
+                    press(KEYMAP[event.key])
             elif event.type == pygame.KEYUP and event.key in KEYMAP:
-                key = KEYMAP[event.key]
-                if hold_frames.get(key, MIN_HOLD_FRAMES) < MIN_HOLD_FRAMES:
-                    pending_release.add(key)      # quick tap: let the game see it first
-                else:
-                    chip.key_up(key)
-                    hold_frames.pop(key, None)
-                pygame.display.set_caption(f"{title}  |  key {key:X} up")
+                release(KEYMAP[event.key])
+            elif event.type == pygame.CONTROLLERBUTTONDOWN:
+                name = BUTTON_NAMES.get(event.button)
+                if name == "back":
+                    running = False
+                elif name in pad:
+                    press(pad[name])
+            elif event.type == pygame.CONTROLLERBUTTONUP:
+                name = BUTTON_NAMES.get(event.button)
+                if name in pad:
+                    release(pad[name])
+            elif event.type == pygame.CONTROLLERAXISMOTION:
+                # Left stick works like the D-pad
+                if event.axis == pygame.CONTROLLER_AXIS_LEFTX:
+                    stick_dir("left", event.value < -STICK_DEADZONE)
+                    stick_dir("right", event.value > STICK_DEADZONE)
+                elif event.axis == pygame.CONTROLLER_AXIS_LEFTY:
+                    stick_dir("up", event.value < -STICK_DEADZONE)
+                    stick_dir("down", event.value > STICK_DEADZONE)
+            elif event.type == pygame.CONTROLLERDEVICEADDED:
+                init_controllers()
 
         for _ in range(per_frame):
             chip.cycle()
@@ -393,10 +548,47 @@ def main():
                 beeping = False
 
         if chip.draw_flag:
-            render(screen, chip)
+            render(pygame.display.get_surface(), chip)
             chip.draw_flag = False
 
         clock.tick(FPS)
+
+    if beep:
+        beep.stop()
+    return result
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    roms_dir = os.path.join(here, "roms")
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    fullscreen = "--fullscreen" in sys.argv
+
+    pygame.init()
+    set_screen(fullscreen)
+    pygame.display.set_caption("CHIP-8")
+    pygame.mouse.set_visible(not fullscreen)
+    init_controllers()
+    controls = load_controls(here)
+
+    if args:                                   # ROM given on the command line: just play it
+        if not os.path.isfile(args[0]):
+            print(f"ROM not found: {args[0]}")
+        else:
+            play(args[0], controls)
+        pygame.quit()
+        return
+
+    roms = list_roms(roms_dir)
+    last = 0
+    while True:
+        pygame.display.set_caption("CHIP-8")
+        choice = rom_menu(pygame.display.get_surface(), roms, last)
+        if choice is None:
+            break
+        last = roms.index(choice)
+        if not play(os.path.join(roms_dir, choice), controls):
+            break
 
     pygame.quit()
 

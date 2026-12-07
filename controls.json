@@ -1,0 +1,7 @@
+{
+  "_help": "Controller buttons -> CHIP-8 keys (hex). 'default' applies to every game; add an entry named after a ROM file (without .ch8) to override just that game. Buttons: up down left right a b x y",
+
+  "default": {},
+
+  "example-game-name": { "up": "1", "down": "4", "a": "6" }
+}
