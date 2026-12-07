@@ -339,14 +339,26 @@ def main():
 
     pygame.init()
     screen = pygame.display.set_mode((64 * SCALE, 32 * SCALE))
-    pygame.display.set_caption(f"CHIP-8 - {os.path.basename(rom)}")
+    pygame.display.set_caption(f"CHIP-8 - {os.path.basename(rom)}  |  click here, then press keys")
     clock = pygame.time.Clock()
     beep = make_beep()
     beeping = False
     per_frame = INSTRUCTIONS_PER_SECOND // FPS
 
+    title = f"CHIP-8 - {os.path.basename(rom)}"
+    MIN_HOLD_FRAMES = 4          # a quick tap stays "down" at least this long (~1/15 s)
+    hold_frames = {}             # key -> frames it has been down
+    pending_release = set()      # keys let go too quickly, released once held long enough
+
     running = True
     while running:
+        for key in list(hold_frames):
+            hold_frames[key] += 1
+            if key in pending_release and hold_frames[key] >= MIN_HOLD_FRAMES:
+                chip.key_up(key)
+                pending_release.discard(key)
+                del hold_frames[key]
+
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -354,9 +366,19 @@ def main():
                 if event.key == pygame.K_ESCAPE:
                     running = False
                 elif event.key in KEYMAP:
-                    chip.key_down(KEYMAP[event.key])
+                    key = KEYMAP[event.key]
+                    chip.key_down(key)
+                    hold_frames[key] = 0
+                    pending_release.discard(key)
+                    pygame.display.set_caption(f"{title}  |  key {key:X} down")
             elif event.type == pygame.KEYUP and event.key in KEYMAP:
-                chip.key_up(KEYMAP[event.key])
+                key = KEYMAP[event.key]
+                if hold_frames.get(key, MIN_HOLD_FRAMES) < MIN_HOLD_FRAMES:
+                    pending_release.add(key)      # quick tap: let the game see it first
+                else:
+                    chip.key_up(key)
+                    hold_frames.pop(key, None)
+                pygame.display.set_caption(f"{title}  |  key {key:X} up")
 
         for _ in range(per_frame):
             chip.cycle()
