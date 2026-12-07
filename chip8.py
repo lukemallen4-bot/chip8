@@ -309,9 +309,25 @@ def render(screen, chip):
     pygame.display.flip()
 
 
+def pick_rom(roms_dir):
+    """No ROM given? List what's in the roms folder and ask which one to run."""
+    roms = sorted(f for f in os.listdir(roms_dir) if f.lower().endswith(".ch8")) \
+        if os.path.isdir(roms_dir) else []
+    if not roms:
+        return os.path.join(roms_dir, "2-ibm-logo.ch8")   # triggers the "not found" help below
+    print("\nROMs found:")
+    for i, name in enumerate(roms, start=1):
+        print(f"  {i:2}. {name}")
+    while True:
+        choice = input("Pick a number (Enter = 1): ").strip() or "1"
+        if choice.isdigit() and 1 <= int(choice) <= len(roms):
+            return os.path.join(roms_dir, roms[int(choice) - 1])
+        print("Not a valid number, try again.")
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    rom = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "roms", "2-ibm-logo.ch8")
+    rom = sys.argv[1] if len(sys.argv) > 1 else pick_rom(os.path.join(here, "roms"))
     if not os.path.isfile(rom):
         print(f"ROM not found: {rom}")
         print("Put .ch8 files in the 'roms' folder next to chip8.py.")
