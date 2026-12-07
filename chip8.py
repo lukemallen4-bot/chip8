@@ -76,6 +76,12 @@ if __name__ == "__main__":
     here = os.path.dirname(os.path.abspath(__file__))
     rom = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "roms", "2-ibm-logo.ch8")
 
+    if not os.path.isfile(rom):
+        print(f"ROM not found: {rom}")
+        print("Download 2-ibm-logo.ch8 from github.com/Timendus/chip8-test-suite (bin folder)")
+        print("and put it in the 'roms' folder next to chip8.py.")
+        sys.exit(1)
+
     chip = Chip8()
     chip.load_rom(rom)
 
