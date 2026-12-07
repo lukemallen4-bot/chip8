@@ -4,9 +4,14 @@ Warm-up project on the road to a Nintendo DS emulator for the Steam Deck.
 
 ## Progress
 - [x] Step 1 – Machine state, ROM loading, fetch/decode
-- [ ] Step 2 – Execute instructions + draw the screen (pygame)
+- [x] Step 2 – Execute instructions + draw the screen (pygame)
 - [ ] Step 3 – Full instruction set, timers, keypad
 - [ ] Step 4 – Steam Deck controls and layout
+
+## Setup
+```
+pip install pygame
+```
 
 ## Run
 ```
